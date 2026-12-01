@@ -314,13 +314,345 @@ router.get('/get-driver-return-orders', auth, returnEp.GetDriverReturnOrders);
  */
 router.post('/update-return-received', auth, returnEp.updateReturnReceived);
 
-// Scan DCM QR and generate OTP
+/**
+ * @openapi
+ * /api/return/scan-dcm-generate-otp:
+ *   post:
+ *     tags:
+ *       - Return
+ *     summary: Scan DCM QR and Generate Return OTP
+ *     description: Scans the Distribution Centre Manager (DCM) QR code and generates a 5-digit verification OTP (valid for 2 minutes). Sends a webhook notification to the Collector API so the DCM is alerted via Socket.IO.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - dcmEmpId
+ *             properties:
+ *               dcmEmpId:
+ *                 type: string
+ *                 description: Distribution Centre Manager Employee ID obtained from the scanned QR code.
+ *                 example: "DCM001"
+ *               officerEmpId:
+ *                 type: string
+ *                 description: Alternative field for DCM Employee ID.
+ *                 example: "DCM001"
+ *               invoiceNumber:
+ *                 type: string
+ *                 description: Invoice number of the return order.
+ *                 example: "INV-00123"
+ *               orderId:
+ *                 type: integer
+ *                 description: Order database ID (process order ID or driver order ID).
+ *                 example: 12
+ *     responses:
+ *       200:
+ *         description: OTP generated successfully and sent to the DCM.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "OTP generated successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     drvOrderId:
+ *                       type: integer
+ *                       example: 123
+ *                     processOrderId:
+ *                       type: integer
+ *                       example: 456
+ *                     invoiceNumber:
+ *                       type: string
+ *                       example: "INV-00123"
+ *                     dcmEmpId:
+ *                       type: string
+ *                       example: "DCM001"
+ *                     officerId:
+ *                       type: integer
+ *                       example: 10
+ *                     officerName:
+ *                       type: string
+ *                       example: "John Doe"
+ *                     otpId:
+ *                       type: integer
+ *                       example: 789
+ *                     otpCode:
+ *                       type: integer
+ *                       example: 48291
+ *                     expiresInSeconds:
+ *                       type: integer
+ *                       example: 120
+ *       400:
+ *         description: Bad Request (DCM not active, center mismatch, order already returned, or non-DCM officer).
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "error"
+ *                 errorType:
+ *                   type: string
+ *                   example: "CENTER_MISMATCH"
+ *                 message:
+ *                   type: string
+ *                   example: "This Distribution Centre Manager does not belong to your distribution center."
+ *       401:
+ *         description: Unauthorized / User authentication required.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: Not Found / DCM or Return order not found.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "error"
+ *                 errorType:
+ *                   type: string
+ *                   example: "DCM_NOT_FOUND"
+ *                 message:
+ *                   type: string
+ *                   example: "Distribution Centre Manager not found"
+ *       500:
+ *         description: Failed to process QR and generate OTP / Database error.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.post('/scan-dcm-generate-otp', auth, returnEp.scanDcmGenerateOtp);
 
-// Resend Return OTP
+/**
+ * @openapi
+ * /api/return/resend-otp:
+ *   post:
+ *     tags:
+ *       - Return
+ *     summary: Resend Return OTP
+ *     description: Generates and resends a new 5-digit verification OTP (valid for 2 minutes) for a pending return order to the DCM, and sends a webhook notification to the Collector API.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               drvOrderId:
+ *                 type: integer
+ *                 description: Driver order ID.
+ *                 example: 123
+ *               dcmEmpId:
+ *                 type: string
+ *                 description: Distribution Centre Manager Employee ID.
+ *                 example: "DCM001"
+ *               invoiceNumber:
+ *                 type: string
+ *                 description: Invoice number of the return order.
+ *                 example: "INV-00123"
+ *               orderId:
+ *                 type: integer
+ *                 description: Process order ID.
+ *                 example: 456
+ *     responses:
+ *       200:
+ *         description: New OTP sent successfully.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "New OTP sent successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     drvOrderId:
+ *                       type: integer
+ *                       example: 123
+ *                     invoiceNumber:
+ *                       type: string
+ *                       example: "INV-00123"
+ *                     dcmEmpId:
+ *                       type: string
+ *                       example: "DCM001"
+ *                     officerId:
+ *                       type: integer
+ *                       example: 10
+ *                     otpId:
+ *                       type: integer
+ *                       example: 790
+ *                     otpCode:
+ *                       type: integer
+ *                       example: 58392
+ *                     expiresInSeconds:
+ *                       type: integer
+ *                       example: 120
+ *       400:
+ *         description: Bad Request / Order already marked as Return Received.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "error"
+ *                 currentStatus:
+ *                   type: string
+ *                   example: "Return Received"
+ *                 message:
+ *                   type: string
+ *                   example: "This order has already been marked as Return Received"
+ *       401:
+ *         description: Unauthorized / User authentication required.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: Not Found / Return order or officer not found.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       500:
+ *         description: Failed to resend OTP / Database error.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.post('/resend-otp', auth, returnEp.resendReturnOtp);
 
-// Verify Return OTP and mark as Return Received
+/**
+ * @openapi
+ * /api/return/verify-otp-return-received:
+ *   post:
+ *     tags:
+ *       - Return
+ *     summary: Verify Return OTP and Mark as Return Received
+ *     description: Verifies the 5-digit OTP provided by the Distribution Centre Manager (checking in-memory cache first, then falling back to database). Upon success, updates the order status to 'Return Received' in driverorders and processorders.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - otpCode
+ *             properties:
+ *               otpCode:
+ *                 type: string
+ *                 description: The 5-digit verification OTP provided by the DCM.
+ *                 example: "48291"
+ *               drvOrderId:
+ *                 type: integer
+ *                 description: Driver order ID.
+ *                 example: 123
+ *               orderId:
+ *                 type: integer
+ *                 description: Process order ID.
+ *                 example: 456
+ *               invoiceNumber:
+ *                 type: string
+ *                 description: Invoice number of the return order.
+ *                 example: "INV-00123"
+ *     responses:
+ *       200:
+ *         description: Order successfully verified and marked as Return Received.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Order has been successfully returned to the centre."
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     success:
+ *                       type: boolean
+ *                       example: true
+ *                     drvOrderId:
+ *                       type: integer
+ *                       example: 123
+ *                     processOrderId:
+ *                       type: integer
+ *                       example: 456
+ *                     invoiceNumber:
+ *                       type: string
+ *                       example: "INV-00123"
+ *                     message:
+ *                       type: string
+ *                       example: "Order : INV-00123 has been successfully returned to the centre."
+ *       400:
+ *         description: Bad Request (e.g. missing OTP code, expired OTP, incorrect OTP, or already Return Received).
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "error"
+ *                 errorType:
+ *                   type: string
+ *                   example: "INCORRECT"
+ *                 currentStatus:
+ *                   type: string
+ *                   example: "Return Received"
+ *                 message:
+ *                   type: string
+ *                   example: "The OTP is incorrect. Please check and try again."
+ *       401:
+ *         description: Unauthorized / User authentication required.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: Not Found / Return order not found for this driver.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       500:
+ *         description: Failed to verify OTP / Database update failure.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.post('/verify-otp-return-received', auth, returnEp.verifyOtpReturnReceived);
 
 module.exports = router;
