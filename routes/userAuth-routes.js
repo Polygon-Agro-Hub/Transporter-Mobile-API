@@ -356,7 +356,187 @@ router.post('/update-profile-image',
   userAuthEp.updateProfileImage
 );
 
+/**
+ * @openapi
+ * /api/auth/get-earnings:
+ *   get:
+ *     tags:
+ *       - Auth
+ *     summary: Get Driver Earnings
+ *     description: Fetch the driver's daily earnings summary for a specific date (defaults to today if omitted).
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           format: date
+ *         required: false
+ *         description: Date to fetch earnings for (format YYYY-MM-DD). Defaults to today if not provided.
+ *         example: "2026-11-30"
+ *     responses:
+ *       200:
+ *         description: Earnings fetched successfully.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Earnings fetched successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     todayDate:
+ *                       type: string
+ *                       format: date-time
+ *                       example: "2026-11-30T00:00:00.000Z"
+ *                     totalEarnings:
+ *                       type: number
+ *                       example: 4500
+ *                     cashEarnings:
+ *                       type: number
+ *                       example: 2500
+ *                     cashOrders:
+ *                       type: integer
+ *                       example: 5
+ *                     cardEarnings:
+ *                       type: number
+ *                       example: 2000
+ *                     cardOrders:
+ *                       type: integer
+ *                       example: 4
+ *       401:
+ *         description: Unauthorized / Missing or invalid token.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       500:
+ *         description: Failed to fetch earnings or database error.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.get('/get-earnings', auth, userAuthEp.getEarnings);
+
+/**
+ * @openapi
+ * /api/auth/get-earnings-history:
+ *   get:
+ *     tags:
+ *       - Auth
+ *     summary: Get Driver Earnings History
+ *     description: Retrieve detailed earnings history including daily breakdown and completed orders between two dates.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: from
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: date
+ *         description: Start date (format YYYY-MM-DD).
+ *         example: "2026-11-01"
+ *       - in: query
+ *         name: to
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: date
+ *         description: End date (format YYYY-MM-DD).
+ *         example: "2026-11-30"
+ *     responses:
+ *       200:
+ *         description: Earnings history fetched successfully.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Earnings history fetched successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     summary:
+ *                       type: object
+ *                       properties:
+ *                         fromDate:
+ *                           type: string
+ *                           example: "2026-11-01"
+ *                         toDate:
+ *                           type: string
+ *                           example: "2026-11-30"
+ *                         cashEarnings:
+ *                           type: number
+ *                           example: 25000
+ *                         cashOrders:
+ *                           type: integer
+ *                           example: 45
+ *                         cardEarnings:
+ *                           type: number
+ *                           example: 18000
+ *                         cardOrders:
+ *                           type: integer
+ *                           example: 32
+ *                     orders:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         properties:
+ *                           orderId:
+ *                             type: string
+ *                             example: "INV-2026-001"
+ *                           dateTime:
+ *                             type: string
+ *                             format: date-time
+ *                             example: "2026-11-20T14:30:00.000Z"
+ *                           method:
+ *                             type: string
+ *                             example: "cash"
+ *                           status:
+ *                             type: string
+ *                             example: "Delivered"
+ *                           earnings:
+ *                             type: number
+ *                             example: 500
+ *       400:
+ *         description: Bad Request / Missing required 'from' or 'to' query parameters.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       401:
+ *         description: Unauthorized / Missing or invalid token.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       500:
+ *         description: Failed to fetch earnings history or database error.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.get('/get-earnings-history', auth, userAuthEp.getEarningsHistory);
 
 /**
