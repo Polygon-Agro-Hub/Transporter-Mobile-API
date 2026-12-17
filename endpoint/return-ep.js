@@ -115,6 +115,7 @@ exports.submitReturn = asyncHandler(async (req, res) => {
         invoiceNumbers: result.invoiceNumbers || [],
         orderDetails: result.orderDetails || [],
         creditBalanceUpdateResults: result.creditBalanceUpdateResults || [],
+        subscriptionUpdateResults: result.subscriptionUpdateResults || [],
       },
     });
   } catch (error) {
