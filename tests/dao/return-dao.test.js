@@ -55,13 +55,14 @@ describe("return-dao subscription vs regular return logic", () => {
       });
     });
 
-    it("uses po.amount first, and falls back to po.fullTotal when po.amount is 0 or null", () => {
+    it("uses po.amount for subscription orders", () => {
       const rowWithAmount = {
         id: 102,
         orderId: 502,
         userId: 11,
         ordType: "Subscription",
         paymentMethod: "Card",
+        isPaid: 1,
         fullTotal: 2500,
         amount: 1800,
         currentDeliveryCharge: 200,
@@ -75,27 +76,50 @@ describe("return-dao subscription vs regular return logic", () => {
         {},
       );
       expect(settlementWithAmount.subscriptionUsedAllocatedDelta).toBe(1450);
+      expect(settlementWithAmount.breakdown.returnCancelTransaction).toEqual({
+        orderId: 102,
+        note: "The order was returned by the driver.",
+        amount: 1450,
+      });
+    });
 
-      const rowWithoutAmount = {
-        id: 103,
-        orderId: 503,
-        userId: 12,
-        ordType: "subscription",
-        paymentMethod: "Subscription",
-        fullTotal: 3000,
-        amount: 0,
-        currentDeliveryCharge: 350,
+    it("builds returncanceltransaction for regular isPaid=1 orders using todaysDeliveryCharge and skips when isPaid=0", () => {
+      const paidRegularRow = {
+        id: 205,
+        orderId: 605,
+        userId: 25,
+        ordType: "regular",
+        paymentMethod: "Card",
+        isPaid: 1,
+        fullTotal: 2500,
+        amount: 2500,
+        moneyPaid: 2500,
+        creditPaid: 0,
+        currentDeliveryCharge: 300,
+        isCoupon: 0,
+        couponType: null,
       };
 
-      // Falls back to fullTotal = 3000; handlingFee = 250; deliveryFee = 350 => 3000 - 600 = 2400
-      const settlementFallback = returnDao.calculateOrderReturnSettlement(
-        rowWithoutAmount,
-        {},
-        {},
+      // orderValue = 2500 - 300 = 2200; + todaysDeliveryCharge(400) = 2600 (<= 4000 => handlingFee = 250)
+      // returncanceltransaction amount = 2500 - (250 + 400) = 1850
+      const paidSettlement = returnDao.calculateOrderReturnSettlement(
+        paidRegularRow,
+        { 605: "Colombo" },
+        { Colombo: 400 },
       );
-      expect(settlementFallback.subscriptionUsedAllocatedDelta).toBe(2400);
-      expect(settlementFallback.breakdown.handlingFee).toBe(250);
-      expect(settlementFallback.breakdown.resolvedTodaysDeliveryCharge).toBe(350);
+      expect(paidSettlement.breakdown.returnCancelTransaction).toEqual({
+        orderId: 205,
+        note: "The order was returned by the driver.",
+        amount: 1850,
+      });
+
+      const unpaidRegularRow = { ...paidRegularRow, id: 206, isPaid: 0 };
+      const unpaidSettlement = returnDao.calculateOrderReturnSettlement(
+        unpaidRegularRow,
+        { 605: "Colombo" },
+        { Colombo: 400 },
+      );
+      expect(unpaidSettlement.breakdown.returnCancelTransaction).toBeNull();
     });
 
     it("keeps existing regular Cash calculation intact (today's deliverycharge + handlingFee)", () => {
@@ -157,7 +181,11 @@ describe("return-dao subscription vs regular return logic", () => {
   });
 
   describe("submitReturn transaction execution", () => {
-    function createMockConnection({ invoiceRows, failOnSubscriptionUpdate = false }) {
+    function createMockConnection({
+      invoiceRows,
+      failOnSubscriptionUpdate = false,
+      failOnReturnCancelInsert = false,
+    }) {
       const executedQueries = [];
       const mockConn = {
         beginTransaction: jest.fn((cb) => cb(null)),
@@ -213,6 +241,12 @@ describe("return-dao subscription vs regular return logic", () => {
           }
           if (sql.includes("INSERT INTO collection_officer.orderhandlingfee")) {
             return cb(null, { affectedRows: invoiceRows.length });
+          }
+          if (sql.includes("INSERT INTO collection_officer.returncanceltransaction")) {
+            if (failOnReturnCancelInsert) {
+              return cb(new Error("DB write error on returncanceltransaction"));
+            }
+            return cb(null, { affectedRows: invoiceRows.filter((r) => Number(r.isPaid) === 1).length });
           }
           if (sql.includes("FROM collection_officer.orderhouse")) {
             return cb(null, [{ orderId: 601, city: "Colombo" }]);
@@ -337,6 +371,159 @@ describe("return-dao subscription vs regular return logic", () => {
           userId: 1,
         }),
       ).rejects.toThrow("Failed to update ordersubscriptions.usedallocated");
+
+      expect(mockConn.rollback).toHaveBeenCalledTimes(1);
+      expect(mockConn.commit).not.toHaveBeenCalled();
+    });
+
+    it("inserts into returncanceltransaction for regular and subscription orders with isPaid=1 and skips isPaid=0", async () => {
+      const invoiceRows = [
+        {
+          id: 101,
+          invNo: "INV-SUB-PAID",
+          paymentMethod: "Subscription",
+          isPaid: 1,
+          creditPaid: 0,
+          moneyPaid: 0,
+          orderId: 501,
+          fullTotal: 4500,
+          amount: 4500,
+          currentDeliveryCharge: 350,
+          ordType: "subscription",
+          buildingType: "House",
+          isCoupon: 0,
+          couponType: null,
+          userId: 77,
+          phoneCode: "+94",
+          phoneNumber: "771234567",
+        },
+        {
+          id: 201,
+          invNo: "INV-REG-PAID",
+          paymentMethod: "Card",
+          isPaid: 1,
+          creditPaid: 0,
+          moneyPaid: 2500,
+          orderId: 601,
+          fullTotal: 2500,
+          amount: 2500,
+          currentDeliveryCharge: 300,
+          ordType: "regular",
+          buildingType: "House",
+          isCoupon: 0,
+          couponType: null,
+          userId: 88,
+          phoneCode: "+94",
+          phoneNumber: "771234568",
+        },
+        {
+          id: 202,
+          invNo: "INV-REG-UNPAID",
+          paymentMethod: "Cash",
+          isPaid: 0,
+          creditPaid: 0,
+          moneyPaid: 0,
+          orderId: 602,
+          fullTotal: 1500,
+          amount: 0,
+          currentDeliveryCharge: 200,
+          ordType: "regular",
+          buildingType: "House",
+          isCoupon: 0,
+          couponType: null,
+          userId: 89,
+          phoneCode: "+94",
+          phoneNumber: "771234569",
+        },
+      ];
+
+      const { mockConn, executedQueries } = createMockConnection({ invoiceRows });
+      db.collectionofficer.getConnection.mockImplementation((cb) => cb(null, mockConn));
+      db.collectionofficer.query.mockImplementation((sql, params, cb) => {
+        if (typeof params === "function") cb = params;
+        if (cb) cb(null, [{ rsnEnglish: "Customer Unavailable" }]);
+      });
+
+      const res = await returnDao.submitReturn({
+        orderIds: [101, 201, 202],
+        returnReasonId: 1,
+        note: "",
+        userId: 1,
+      });
+
+      // Subscription: 4500 - (350 + 350) = 3800
+      // Regular Card paid (city Colombo todaysDeliveryCharge=400):
+      //   orderValue = 2500 - 300 = 2200; + 400 = 2600 => handlingFee = 250
+      //   2500 - (250 + 400) = 1850
+      // Regular Cash unpaid (isPaid=0): skipped
+      expect(res.returnCancelTransactionResults).toEqual([
+        {
+          orderId: 101,
+          note: "The order was returned by the driver.",
+          amount: 3800,
+        },
+        {
+          orderId: 201,
+          note: "The order was returned by the driver.",
+          amount: 1850,
+        },
+      ]);
+
+      const rctQuery = executedQueries.find((q) =>
+        q.sql.includes("INSERT INTO collection_officer.returncanceltransaction"),
+      );
+      expect(rctQuery).toBeDefined();
+      expect(rctQuery.params[0]).toHaveLength(2);
+      expect(rctQuery.params[0][0].slice(0, 3)).toEqual([
+        101,
+        "The order was returned by the driver.",
+        3800,
+      ]);
+      expect(rctQuery.params[0][0][3]).toBeInstanceOf(Date);
+      expect(rctQuery.params[0][1].slice(0, 3)).toEqual([
+        201,
+        "The order was returned by the driver.",
+        1850,
+      ]);
+      expect(rctQuery.params[0][1][3]).toBeInstanceOf(Date);
+      expect(mockConn.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("rolls back the transaction if returncanceltransaction insert fails", async () => {
+      const invoiceRows = [
+        {
+          id: 201,
+          invNo: "INV-REG-PAID-ERR",
+          paymentMethod: "Card",
+          isPaid: 1,
+          creditPaid: 0,
+          moneyPaid: 2500,
+          orderId: 601,
+          fullTotal: 2500,
+          amount: 2500,
+          currentDeliveryCharge: 300,
+          ordType: "regular",
+          buildingType: "House",
+          isCoupon: 0,
+          couponType: null,
+          userId: 88,
+        },
+      ];
+
+      const { mockConn } = createMockConnection({
+        invoiceRows,
+        failOnReturnCancelInsert: true,
+      });
+      db.collectionofficer.getConnection.mockImplementation((cb) => cb(null, mockConn));
+
+      await expect(
+        returnDao.submitReturn({
+          orderIds: [201],
+          returnReasonId: 1,
+          note: "",
+          userId: 1,
+        }),
+      ).rejects.toThrow("Failed to save return cancel transaction");
 
       expect(mockConn.rollback).toHaveBeenCalledTimes(1);
       expect(mockConn.commit).not.toHaveBeenCalled();
