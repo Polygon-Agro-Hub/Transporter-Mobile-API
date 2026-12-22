@@ -23,4 +23,28 @@ const plantcare = createPool(process.env.DB_NAME_PC);
 const collectionofficer = createPool(process.env.DB_NAME_CO);
 const admin = createPool(process.env.DB_NAME_AD);
 
-module.exports = { plantcare, collectionofficer, admin };
+// Function to check database connection health
+const verifyDatabaseConnections = () => {
+  const check = (db, name) => {
+    db.getConnection((err, connection) => {
+      if (err) {
+        console.error(`Error getting connection from ${name}:`, err);
+      } else {
+        connection.ping((pingErr) => {
+          if (pingErr) {
+            console.error(`Error pinging ${name} database:`, pingErr);
+          } else {
+            console.log(`✅ Ping to ${name} database successful.`);
+          }
+          connection.release();
+        });
+      }
+    });
+  };
+
+  check(plantcare, "PlantCare");
+  check(collectionofficer, "CollectionOfficer");
+  check(admin, "Admin");
+};
+
+module.exports = { plantcare, collectionofficer, admin, verifyDatabaseConnections };

@@ -64,6 +64,195 @@ function isFreeDeliveryCoupon(row) {
 }
 
 
+const RETURN_CANCEL_TRANSACTION_NOTE = "The order was returned by the driver.";
+
+function isSubscriptionOrder(row) {
+  return (row.ordType || "").toString().trim().toLowerCase() === "subscription";
+}
+
+function buildReturnCancelTransaction(row, calculatedAmount) {
+  if (Number(row.isPaid) !== 1) return null;
+  return {
+    orderId: row.id,
+    note: RETURN_CANCEL_TRANSACTION_NOTE,
+    amount: calculatedAmount,
+  };
+}
+
+/**
+ * Compute per-order financial adjustments (creditBalance or subscription usedallocated,
+ * delivery charge correction, handling fee, and returncanceltransaction payload)
+ * for a returned processOrder.
+ */
+function calculateOrderReturnSettlement(row, orderIdToCity, cityToCharge) {
+  const isPaid = Number(row.isPaid) === 1;
+
+  if (isSubscriptionOrder(row)) {
+    const orderAmount = Number(row.amount) || 0;
+    const deliveryFee = Number(row.currentDeliveryCharge) || 0;
+    const handlingFee = getHandlingFee(orderAmount);
+    const subscriptionUsedAllocatedDelta =
+      orderAmount - (handlingFee + deliveryFee);
+    const returnCancelTransaction = buildReturnCancelTransaction(
+      row,
+      subscriptionUsedAllocatedDelta,
+    );
+
+    return {
+      isCash: false,
+      creditBalanceDelta: 0,
+      subscriptionUsedAllocatedDelta,
+      breakdown: {
+        processOrderId: row.id,
+        orderId: row.orderId,
+        userId: row.userId,
+        ordType: row.ordType,
+        isSubscription: true,
+        isPaid,
+        paymentMethod: row.paymentMethod,
+        fullTotal: row.fullTotal,
+        amount: row.amount,
+        oldDeliveryCharge: deliveryFee,
+        todaysDeliveryCharge: deliveryFee,
+        resolvedTodaysDeliveryCharge: deliveryFee,
+        handlingFee,
+        creditBalanceDelta: 0,
+        subscriptionUsedAllocatedDelta,
+        returnCancelTransaction,
+      },
+    };
+  }
+
+  const paymentMethod = (row.paymentMethod || "").toLowerCase();
+  const oldDeliveryCharge = Number(row.currentDeliveryCharge) || 0;
+  const city = orderIdToCity[row.orderId];
+  const cityCharge = city ? cityToCharge[city] : undefined;
+  const freeDelivery = isFreeDeliveryCoupon(row);
+
+  const resolvedTodaysDeliveryCharge =
+    cityCharge !== undefined ? Number(cityCharge) : oldDeliveryCharge;
+
+  // If a free-delivery coupon applies, the delivery-charge component
+  // is excluded entirely from the handling-fee base and from the
+  // creditBalance delta, and processorders.curDlvrCharge must
+  // NOT be corrected for this order.
+  const todaysDeliveryCharge = freeDelivery ? 0 : resolvedTodaysDeliveryCharge;
+
+  if (paymentMethod === "cash") {
+    const orderValue = (Number(row.fullTotal) || 0) - oldDeliveryCharge;
+    const orderAmountWithTodaysDelivery = orderValue + todaysDeliveryCharge;
+    const handlingFee = getHandlingFee(orderAmountWithTodaysDelivery);
+    const creditPaid = Number(row.creditPaid) || 0;
+    const regularAmount =
+      Number(row.amount) || Number(row.moneyPaid) || Number(row.fullTotal) || 0;
+    const returnCancelTransaction = buildReturnCancelTransaction(
+      row,
+      regularAmount - (handlingFee + todaysDeliveryCharge),
+    );
+
+    let delta = -(todaysDeliveryCharge + handlingFee);
+    if (creditPaid > 0) delta += creditPaid;
+
+    return {
+      isCash: true,
+      creditBalanceDelta: delta,
+      subscriptionUsedAllocatedDelta: 0,
+      breakdown: {
+        processOrderId: row.id,
+        orderId: row.orderId,
+        userId: row.userId,
+        ordType: row.ordType,
+        isSubscription: false,
+        isPaid,
+        paymentMethod: row.paymentMethod,
+        fullTotal: row.fullTotal,
+        amount: row.amount,
+        oldDeliveryCharge,
+        todaysDeliveryCharge,
+        isFreeDeliveryCoupon: freeDelivery,
+        // used to decide whether processorders.curDlvrCharge should be corrected
+        resolvedTodaysDeliveryCharge,
+        handlingFee,
+        creditPaid,
+        creditBalanceDelta: delta,
+        returnCancelTransaction,
+      },
+    };
+  }
+
+  if (paymentMethod === "card") {
+    const orderValue = (Number(row.fullTotal) || 0) - oldDeliveryCharge;
+    const orderAmountWithTodaysDelivery = orderValue + todaysDeliveryCharge;
+    const handlingFee = getHandlingFee(orderAmountWithTodaysDelivery);
+    const moneyPaid = Number(row.moneyPaid) || 0;
+    const creditPaid = Number(row.creditPaid) || 0;
+    const regularAmount =
+      Number(row.amount) || moneyPaid || Number(row.fullTotal) || 0;
+    const returnCancelTransaction = buildReturnCancelTransaction(
+      row,
+      regularAmount - (handlingFee + todaysDeliveryCharge),
+    );
+
+    let delta = moneyPaid - todaysDeliveryCharge - handlingFee;
+    if (creditPaid > 0) delta += creditPaid;
+
+    return {
+      isCash: false,
+      creditBalanceDelta: delta,
+      subscriptionUsedAllocatedDelta: 0,
+      breakdown: {
+        processOrderId: row.id,
+        orderId: row.orderId,
+        userId: row.userId,
+        ordType: row.ordType,
+        isSubscription: false,
+        isPaid,
+        paymentMethod: row.paymentMethod,
+        fullTotal: row.fullTotal,
+        amount: row.amount,
+        moneyPaid,
+        oldDeliveryCharge,
+        todaysDeliveryCharge,
+        isFreeDeliveryCoupon: freeDelivery,
+        resolvedTodaysDeliveryCharge,
+        handlingFee,
+        creditPaid,
+        creditBalanceDelta: delta,
+        returnCancelTransaction,
+      },
+    };
+  }
+
+  const fallbackOrderValue = (Number(row.fullTotal) || 0) - oldDeliveryCharge;
+  const fallbackHandlingFee = getHandlingFee(
+    fallbackOrderValue + todaysDeliveryCharge,
+  );
+  const fallbackRegularAmount =
+    Number(row.amount) || Number(row.moneyPaid) || Number(row.fullTotal) || 0;
+  const fallbackReturnCancelTransaction = buildReturnCancelTransaction(
+    row,
+    fallbackRegularAmount - (fallbackHandlingFee + todaysDeliveryCharge),
+  );
+
+  return {
+    isCash: false,
+    creditBalanceDelta: 0,
+    subscriptionUsedAllocatedDelta: 0,
+    breakdown: {
+      processOrderId: row.id,
+      orderId: row.orderId,
+      userId: row.userId,
+      ordType: row.ordType,
+      isSubscription: false,
+      isPaid,
+      paymentMethod: row.paymentMethod,
+      creditBalanceDelta: 0,
+      returnCancelTransaction: fallbackReturnCancelTransaction,
+      note: `Skipped - unsupported payment method (${row.paymentMethod})`,
+    },
+  };
+}
+
 exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
   return new Promise((resolve, reject) => {
     db.collectionofficer.getConnection((err, connection) => {
@@ -87,7 +276,10 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
             po.moneyPaid,
             po.orderId,
             po.fullTotal,
+            po.amount,
+            po.isPaid,
             po.deliveryCharge AS currentDeliveryCharge,
+            o.ordType,
             o.buildingType,
             po.isCoupon,
             po.couponType,
@@ -126,6 +318,7 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
 
             try {
               const relevantRows = invoiceResult.filter((row) => {
+                if (isSubscriptionOrder(row)) return false;
                 const pm = (row.paymentMethod || "").toLowerCase();
                 return pm === "cash" || pm === "card";
               });
@@ -200,109 +393,32 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
               }
 
               const creditBalanceDeltaByUser = {};
+              const subscriptionDeltaByOrderId = {};
               const creditBalanceBreakdown = [];
               const cashProcessOrderIds = [];
 
               invoiceResult.forEach((row) => {
-                const paymentMethod = (row.paymentMethod || "").toLowerCase();
-                const oldDeliveryCharge =
-                  Number(row.currentDeliveryCharge) || 0;
-                const city = orderIdToCity[row.orderId];
-                const cityCharge = city ? cityToCharge[city] : undefined;
-                const freeDelivery = isFreeDeliveryCoupon(row);
+                const settlement = calculateOrderReturnSettlement(
+                  row,
+                  orderIdToCity,
+                  cityToCharge,
+                );
 
-                const resolvedTodaysDeliveryCharge =
-                  cityCharge !== undefined
-                    ? Number(cityCharge)
-                    : oldDeliveryCharge;
-
-                // If a free-delivery coupon applies, the delivery-charge component
-                // is excluded entirely from the handling-fee base and from the
-                // creditBalance delta, and processorders.curDlvrCharge must
-                // NOT be corrected for this order.
-                const todaysDeliveryCharge = freeDelivery
-                  ? 0
-                  : resolvedTodaysDeliveryCharge;
-
-                if (paymentMethod === "cash") {
+                if (settlement.isCash) {
                   cashProcessOrderIds.push(row.id);
-
-                  const orderValue =
-                    (Number(row.fullTotal) || 0) - oldDeliveryCharge;
-                  const orderAmountWithTodaysDelivery =
-                    orderValue + todaysDeliveryCharge;
-                  const handlingFee = getHandlingFee(
-                    orderAmountWithTodaysDelivery,
-                  );
-                  const creditPaid = Number(row.creditPaid) || 0;
-
-                  let delta = -(todaysDeliveryCharge + handlingFee);
-                  if (creditPaid > 0) delta += creditPaid;
-
-                  creditBalanceDeltaByUser[row.userId] =
-                    (creditBalanceDeltaByUser[row.userId] || 0) + delta;
-
-                  creditBalanceBreakdown.push({
-                    processOrderId: row.id,
-                    orderId: row.orderId,
-                    userId: row.userId,
-                    paymentMethod: row.paymentMethod,
-                    fullTotal: row.fullTotal,
-                    oldDeliveryCharge,
-                    todaysDeliveryCharge,
-                    isFreeDeliveryCoupon: freeDelivery,
-                    // used to decide whether processorders.curDlvrCharge should be corrected
-                    resolvedTodaysDeliveryCharge,
-                    handlingFee,
-                    creditPaid,
-                    creditBalanceDelta: delta,
-                  });
-                  return;
                 }
 
-                if (paymentMethod === "card") {
-                  const orderValue =
-                    (Number(row.fullTotal) || 0) - oldDeliveryCharge;
-                  const orderAmountWithTodaysDelivery =
-                    orderValue + todaysDeliveryCharge;
-                  const handlingFee = getHandlingFee(
-                    orderAmountWithTodaysDelivery,
-                  );
-                  const moneyPaid = Number(row.moneyPaid) || 0;
-                  const creditPaid = Number(row.creditPaid) || 0;
-
-                  let delta = moneyPaid - todaysDeliveryCharge - handlingFee;
-                  if (creditPaid > 0) delta += creditPaid;
-
+                if (settlement.breakdown.isSubscription) {
+                  subscriptionDeltaByOrderId[row.orderId] =
+                    (subscriptionDeltaByOrderId[row.orderId] || 0) +
+                    settlement.subscriptionUsedAllocatedDelta;
+                } else if (settlement.creditBalanceDelta !== 0) {
                   creditBalanceDeltaByUser[row.userId] =
-                    (creditBalanceDeltaByUser[row.userId] || 0) + delta;
-
-                  creditBalanceBreakdown.push({
-                    processOrderId: row.id,
-                    orderId: row.orderId,
-                    userId: row.userId,
-                    paymentMethod: row.paymentMethod,
-                    fullTotal: row.fullTotal,
-                    moneyPaid,
-                    oldDeliveryCharge,
-                    todaysDeliveryCharge,
-                    isFreeDeliveryCoupon: freeDelivery,
-                    resolvedTodaysDeliveryCharge,
-                    handlingFee,
-                    creditPaid,
-                    creditBalanceDelta: delta,
-                  });
-                  return;
+                    (creditBalanceDeltaByUser[row.userId] || 0) +
+                    settlement.creditBalanceDelta;
                 }
 
-                creditBalanceBreakdown.push({
-                  processOrderId: row.id,
-                  orderId: row.orderId,
-                  userId: row.userId,
-                  paymentMethod: row.paymentMethod,
-                  creditBalanceDelta: 0,
-                  note: `Skipped - unsupported payment method (${row.paymentMethod})`,
-                });
+                creditBalanceBreakdown.push(settlement.breakdown);
               });
 
               const updateProcessOrdersQuery =
@@ -570,14 +686,67 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
                                         });
                                       }
 
+                                      // ── Subscription returns: add (Amount - (Handling Fee + Delivery Fee)) to ordersubscriptions.usedallocated ──
+                                      let subscriptionUpdateResults = [];
+                                      try {
+                                        subscriptionUpdateResults =
+                                          await Promise.all(
+                                            Object.entries(
+                                              subscriptionDeltaByOrderId,
+                                            ).map(async ([oid, delta]) => {
+                                              const numericOrderId = Number(oid);
+                                              const result = await queryAsync(
+                                                connection,
+                                                `UPDATE collection_officer.ordersubcriptions SET usedallocated = COALESCE(usedallocated, 0) + ? WHERE orderId = ?`,
+                                                [delta, numericOrderId],
+                                              );
+
+                                              if (result.affectedRows === 0) {
+                                                console.warn(
+                                                  `[submitReturn][ordersubscriptions update] ⚠️ No row matched for ordersubscriptions.orderId = ${numericOrderId} — usedallocated was NOT updated.`,
+                                                );
+                                              }
+
+                                              return {
+                                                orderId: numericOrderId,
+                                                usedAllocatedDelta: delta,
+                                                affectedRows:
+                                                  result.affectedRows,
+                                                changedRows:
+                                                  result.changedRows,
+                                              };
+                                            }),
+                                          );
+                                      } catch (subErr) {
+                                        return connection.rollback(() => {
+                                          connection.release();
+                                          console.error(
+                                            "[submitReturn] Failed to update ordersubcriptions.usedallocated:",
+                                            subErr,
+                                          );
+                                          reject(
+                                            new Error(
+                                              "Failed to update ordersubscriptions.usedallocated: " +
+                                              subErr.message,
+                                            ),
+                                          );
+                                        });
+                                      }
+
                                       // ── Correct processorders.curDlvrCharge ──
                                       let deliveryChargeUpdateResults = [];
                                       try {
-                                        // Only correct processorders.curDlvrCharge for
-                                        // Cash/Card rows that are NOT free-delivery
-                                        // coupon orders.
-                                        const cashOrCardBreakdownRows =
+                                        // Correct processorders.curDlvrCharge for
+                                        // subscription orders (using po.deliveryCharge)
+                                        // and regular Cash/Card rows without free-delivery coupons.
+                                        const deliveryChargeUpdateRows =
                                           creditBalanceBreakdown.filter((b) => {
+                                            if (b.isSubscription) {
+                                              return (
+                                                b.resolvedTodaysDeliveryCharge !==
+                                                undefined
+                                              );
+                                            }
                                             const pm = (
                                               b.paymentMethod || ""
                                             ).toLowerCase();
@@ -592,7 +761,7 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
 
                                         deliveryChargeUpdateResults =
                                           await Promise.all(
-                                            cashOrCardBreakdownRows.map(
+                                            deliveryChargeUpdateRows.map(
                                               async (b) => {
                                                 const result = await queryAsync(
                                                   connection,
@@ -686,6 +855,68 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
                                             new Error(
                                               "Failed to save handling fee: " +
                                               hfErr.message,
+                                            ),
+                                          );
+                                        });
+                                      }
+
+                                      // ── Persist returncanceltransaction for paid orders (isPaid = 1) ──
+                                      let returnCancelTransactionResults = [];
+                                      try {
+                                        const returnCancelRows =
+                                          creditBalanceBreakdown
+                                            .map((b) => b.returnCancelTransaction)
+                                            .filter(Boolean);
+
+                                        if (returnCancelRows.length > 0) {
+                                          const insertReturnCancelQuery = `
+                                            INSERT INTO collection_officer.returncanceltransaction
+                                            (orderId, note, amount, createdAt)
+                                            VALUES ?
+                                          `;
+
+                                          const now = new Date();
+                                          const returnCancelData =
+                                            returnCancelRows.map((item) => [
+                                              item.orderId,
+                                              item.note,
+                                              item.amount,
+                                              now,
+                                            ]);
+
+                                          const rctResult = await queryAsync(
+                                            connection,
+                                            insertReturnCancelQuery,
+                                            [returnCancelData],
+                                          );
+
+                                          returnCancelTransactionResults =
+                                            returnCancelRows.map((item) => ({
+                                              orderId: item.orderId,
+                                              note: item.note,
+                                              amount: item.amount,
+                                            }));
+
+                                          if (
+                                            rctResult.affectedRows !==
+                                            returnCancelRows.length
+                                          ) {
+                                            console.warn(
+                                              `[submitReturn][returncanceltransaction insert] ⚠️ Expected ${returnCancelRows.length} rows inserted, got ${rctResult.affectedRows}.`,
+                                            );
+                                          }
+                                        }
+                                      } catch (rctErr) {
+                                        return connection.rollback(() => {
+                                          connection.release();
+                                          console.error(
+                                            "[submitReturn] Failed to insert returncanceltransaction:",
+                                            rctErr,
+                                          );
+                                          reject(
+                                            new Error(
+                                              "Failed to save return cancel transaction: " +
+                                              rctErr.message,
                                             ),
                                           );
                                         });
@@ -802,9 +1033,11 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
                                           invoiceNumbers,
                                           orderDetails,
                                           creditBalanceUpdateResults,
+                                          subscriptionUpdateResults,
                                           creditBalanceBreakdown,
                                           deliveryChargeUpdateResults,
                                           handlingFeeInsertResults,
+                                          returnCancelTransactionResults,
                                         });
                                       });
                                     },
@@ -1738,3 +1971,6 @@ exports.verifyOtpReturnReceived = async ({ drvOrderId, orderId, invoiceNumber, o
     });
   });
 };
+
+exports.isSubscriptionOrder = isSubscriptionOrder;
+exports.calculateOrderReturnSettlement = calculateOrderReturnSettlement;

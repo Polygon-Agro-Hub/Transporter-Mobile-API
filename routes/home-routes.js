@@ -524,6 +524,95 @@ router.get('/get-latest-transaction-status', auth, homeEp.getLatestTransactionSt
  *         description: Internal server error.
  */
 router.get('/get-centre-location', auth, homeEp.getCentreLocation);
+
+/**
+ * @openapi
+ * /api/home/get-center-location:
+ *   get:
+ *     tags:
+ *       - Home
+ *     summary: Get Collection Center Location
+ *     description: Retrieve the assigned collection/distribution center location details (address, coordinates, name) for the authenticated driver based on centerId or distributedCenterId in collectionofficer table. Alias for /api/home/get-centre-location.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Collection center location retrieved successfully.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Centre location fetched successfully"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     officerId:
+ *                       type: integer
+ *                       example: 10
+ *                     centerId:
+ *                       type: integer
+ *                       example: 2
+ *                     distributedCenterId:
+ *                       type: integer
+ *                       example: null
+ *                     collectionCenterId:
+ *                       type: integer
+ *                       example: 2
+ *                     centerName:
+ *                       type: string
+ *                       example: "Dambulla Collection Center"
+ *                     buildingNumber:
+ *                       type: string
+ *                       example: "No. 45"
+ *                     street:
+ *                       type: string
+ *                       example: "Kurunegala Road"
+ *                     city:
+ *                       type: string
+ *                       example: "Dambulla"
+ *                     district:
+ *                       type: string
+ *                       example: "Matale"
+ *                     province:
+ *                       type: string
+ *                       example: "Central"
+ *                     country:
+ *                       type: string
+ *                       example: "Sri Lanka"
+ *                     formattedAddress:
+ *                       type: string
+ *                       example: "No. 45, Kurunegala Road, Dambulla"
+ *                     latitude:
+ *                       type: number
+ *                       example: 7.8731
+ *                     longitude:
+ *                       type: number
+ *                       example: 80.6517
+ *       401:
+ *         description: Unauthorized.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       404:
+ *         description: No collection center assigned.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       500:
+ *         description: Internal server error.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ */
 router.get('/get-center-location', auth, homeEp.getCentreLocation);
 
 module.exports = router;

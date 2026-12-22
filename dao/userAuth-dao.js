@@ -143,6 +143,7 @@ exports.getUserProfile = async (empId, officerId) => {
         co.createdAt,
         co.QRcode,
         co.companyId,
+        co.walletBalance,
         vr.vType,
         vr.vRegNo,
         c.companyNameEnglish,
@@ -188,6 +189,7 @@ exports.getUserProfile = async (empId, officerId) => {
       createdAt: user.createdAt || "",
       vType: user.vType || null,
       vRegNo: user.vRegNo || null,
+      walletBalance: Number(user.walletBalance ?? 0),
       QRcode: user.QRcode || null,
       qrCode: user.QRcode || null,
       company: {
