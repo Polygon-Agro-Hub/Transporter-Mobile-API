@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const auth = require('../middlewares/auth.middleware');
 const homeEp = require('../endpoint/home-ep');
-const { upload } = require('../middlewares/multer.middleware');
+const { uploadDocument } = require('../middlewares/multer.middleware');
 
 /**
  * @openapi
@@ -393,7 +393,7 @@ router.get('/get-officer-details/:empId', auth, homeEp.getOfficerDetails);
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
  */
-router.post('/upload-transfer-slip', auth, upload.single('slip'), homeEp.uploadTransferSlip);
+router.post('/upload-transfer-slip', auth, uploadDocument.single('slip'), homeEp.uploadTransferSlip);
 
 /**
  * @openapi
