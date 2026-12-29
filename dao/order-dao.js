@@ -1149,6 +1149,10 @@ function isWholesaleBuyer(buyerType) {
   );
 }
 
+function isSubscriptionOrder(order) {
+  return (order.ordType || "").toString().trim().toLowerCase() === "subscription";
+}
+
 exports.saveSignatureAndUpdateStatusDAO = async (
   processOrderIds,
   signaturePath,
@@ -1183,6 +1187,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
             po.fullTotal,
             o.userId,
             po.deliveryCharge AS currentDeliveryCharge,
+            o.ordType,
             o.buildingType,
             po.isCoupon,
             po.couponType,
@@ -1213,11 +1218,18 @@ exports.saveSignatureAndUpdateStatusDAO = async (
             }
 
             try {
-              // ---- Split wholesale (no payment updates) from retail (normal flow) ----
-              const wholesaleOrders = paymentDetails.filter((order) =>
+              // ---- Split subscription (curDlvrCharge only), wholesale (curDlvrCharge only), and retail ----
+              const subscriptionOrders = paymentDetails.filter((order) =>
+                isSubscriptionOrder(order),
+              );
+              const nonSubscriptionOrders = paymentDetails.filter(
+                (order) => !isSubscriptionOrder(order),
+              );
+
+              const wholesaleOrders = nonSubscriptionOrders.filter((order) =>
                 isWholesaleBuyer(order.buyerType),
               );
-              const retailOrders = paymentDetails.filter(
+              const retailOrders = nonSubscriptionOrders.filter(
                 (order) => !isWholesaleBuyer(order.buyerType),
               );
 
@@ -1232,7 +1244,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
               const apartmentOrderIds = [];
               const unknownBuildingTypeOrders = [];
 
-              for (const order of paymentDetails) {
+              for (const order of nonSubscriptionOrders) {
                 const kind = normalizeBuildingType(order.buildingType);
                 if (kind === "house") houseOrderIds.push(order.orderId);
                 else if (kind === "apartment")
@@ -1392,6 +1404,17 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                   chargeChanged: hasDifference,
                 });
               }
+
+              // ---------------- SUBSCRIPTION: curDlvrCharge ONLY ----------------
+              // Copy processorders.deliveryCharge to processorders.curDlvrCharge.
+              // No isPaid / amount / moneyPaid / creditBalance changes.
+              const subscriptionDeliveryChargeUpdates = subscriptionOrders.map(
+                (order) => ({
+                  processOrderId: order.processOrderId,
+                  orderId: order.orderId,
+                  newDeliveryCharge: Number(order.currentDeliveryCharge) || 0,
+                }),
+              );
 
               // ---------------- WHOLESALE: curDlvrCharge ONLY ----------------
               // No isPaid / amount / moneyPaid / creditBalance changes.
@@ -1659,6 +1682,13 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                     );
                   });
 
+                  // SUBSCRIPTION: curDlvrCharge only
+                  subscriptionDeliveryChargeUpdates.forEach((item) => {
+                    updatePromises.push(
+                      makeDeliveryChargePromise("subscription", item),
+                    );
+                  });
+
                   // RETAIL CARD: credit balance corrections
                   Object.entries(creditBalanceDeltaByUser).forEach(
                     ([userId, delta]) => {
@@ -1840,6 +1870,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                               cashOrderBreakdown: cashOrderUpdates,
                               cardOrdersCount: cardOrders.length,
                               wholesaleOrdersCount: wholesaleOrders.length,
+                              subscriptionOrdersCount: subscriptionOrders.length,
 
                               deliveryChargeCorrections:
                                 cardDeliveryChargeCorrections,
