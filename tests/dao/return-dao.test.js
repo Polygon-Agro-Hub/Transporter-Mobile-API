@@ -239,6 +239,9 @@ describe("return-dao subscription vs regular return logic", () => {
           if (sql.includes("UPDATE collection_officer.processorders SET curDlvrCharge")) {
             return cb(null, { affectedRows: 1, changedRows: 1 });
           }
+          if (sql.includes("UPDATE collection_officer.processorders SET amount")) {
+            return cb(null, { affectedRows: 1, changedRows: 1 });
+          }
           if (sql.includes("INSERT INTO collection_officer.orderhandlingfee")) {
             return cb(null, { affectedRows: invoiceRows.length });
           }
@@ -486,6 +489,24 @@ describe("return-dao subscription vs regular return logic", () => {
         1850,
       ]);
       expect(rctQuery.params[0][1][3]).toBeInstanceOf(Date);
+
+      // Regular Card paid (201, isPaid=1): amount = (2500 - 300) + 400 = 2600
+      // Subscription (101) and unpaid Cash (202, isPaid=0): not updated
+      expect(res.paidAmountUpdateResults).toEqual([
+        {
+          processOrderId: 201,
+          orderId: 601,
+          newAmount: 2600,
+          affectedRows: 1,
+          changedRows: 1,
+        },
+      ]);
+      const amountQuery = executedQueries.find((q) =>
+        q.sql.includes("UPDATE collection_officer.processorders SET amount"),
+      );
+      expect(amountQuery).toBeDefined();
+      expect(amountQuery.params).toEqual([2600, 201]);
+
       expect(mockConn.commit).toHaveBeenCalledTimes(1);
     });
 

@@ -70,6 +70,9 @@ describe("order-dao saveSignatureAndUpdateStatusDAO subscription delivery", () =
         if (sql.includes("UPDATE collection_officer.processorders SET curDlvrCharge")) {
           return cb(null, { affectedRows: 1, changedRows: 1 });
         }
+        if (sql.includes("UPDATE collection_officer.processorders") && sql.includes("SET amount = CASE id")) {
+          return cb(null, { affectedRows: 1, changedRows: 1 });
+        }
         if (sql.includes("UPDATE collection_officer.processorders") && sql.includes("isPaid = 1")) {
           return cb(null, { affectedRows: 1, changedRows: 1 });
         }
@@ -230,5 +233,116 @@ describe("order-dao saveSignatureAndUpdateStatusDAO subscription delivery", () =
     );
     expect(cardPayableQuery).toBeDefined();
     expect(cardPayableQuery.params).toEqual([[202]]);
+  });
+
+  it("updates amount = (amount - deliveryCharge) + deliverycharge.charge when isPaid = 1 on delivery", async () => {
+    const paymentRows = [
+      {
+        processOrderId: 301,
+        paymentMethod: "Card",
+        isPaid: 1,
+        orderId: 701,
+        paidAmount: 2500,
+        creditPaid: 0,
+        fullTotal: 2500,
+        userId: 91,
+        currentDeliveryCharge: 300,
+        ordType: "regular",
+        buildingType: "House",
+        isCoupon: 0,
+        couponType: null,
+        couponValue: 0,
+        creditBalance: 0,
+        buyerType: "Retail",
+      },
+      {
+        processOrderId: 302,
+        paymentMethod: "Cash",
+        isPaid: 1,
+        orderId: 702,
+        paidAmount: 3000,
+        creditPaid: 0,
+        fullTotal: 3000,
+        userId: 92,
+        currentDeliveryCharge: 350,
+        ordType: "regular",
+        buildingType: "House",
+        isCoupon: 0,
+        couponType: null,
+        couponValue: 0,
+        creditBalance: 0,
+        buyerType: "Retail",
+      },
+      {
+        processOrderId: 303,
+        paymentMethod: "Card",
+        isPaid: 1,
+        orderId: 703,
+        paidAmount: 1800,
+        creditPaid: 0,
+        fullTotal: 1800,
+        userId: 93,
+        currentDeliveryCharge: 0,
+        ordType: "regular",
+        buildingType: "House",
+        isCoupon: 1,
+        couponType: "Free Delivery",
+        couponValue: 0,
+        creditBalance: 0,
+        buyerType: "Retail",
+      },
+    ];
+
+    const { mockConn, executedQueries } = createMockConnection({
+      paymentRows,
+      cityChargeMap: { Colombo: 450 },
+    });
+    db.collectionofficer.getConnection.mockImplementation((cb) => cb(null, mockConn));
+    db.collectionofficer.query.mockImplementation((sql, params, cb) => {
+      if (typeof params === "function") cb = params;
+      if (sql.includes("SELECT id, invNo")) {
+        return cb(null, [
+          { id: 301, invNo: "INV-PAID-CARD" },
+          { id: 302, invNo: "INV-PAID-CASH" },
+          { id: 303, invNo: "INV-PAID-FREE" },
+        ]);
+      }
+      if (cb) cb(null, []);
+    });
+
+    const result = await orderDao.saveSignatureAndUpdateStatusDAO(
+      [301, 302, 303],
+      "https://r2.example.com/sig3.png",
+      5,
+      6.9271,
+      79.8612,
+    );
+
+    // 301: 2500 - 300 + 450 = 2650
+    // 302: 3000 - 350 + 450 = 3100
+    // 303: free delivery coupon -> skipped
+    expect(result.paidAmountUpdateResults).toEqual(
+      expect.arrayContaining([
+        { processOrderId: 301, orderId: 701, amount: 2650 },
+        { processOrderId: 302, orderId: 702, amount: 3100 },
+      ]),
+    );
+    expect(result.paidAmountUpdateResults).toHaveLength(2);
+
+    const paidAmountQuery = executedQueries.find(
+      (q) => q.sql.includes("UPDATE collection_officer.processorders SET amount = CASE id"),
+    );
+    expect(paidAmountQuery).toBeDefined();
+    expect(paidAmountQuery.params).toEqual([[302, 301]]);
+    expect(paidAmountQuery.sql).toContain("WHEN 301 THEN 2650");
+    expect(paidAmountQuery.sql).toContain("WHEN 302 THEN 3100");
+
+    // Paid Card/Cash orders should not trigger unpaid payable/cash-payment updates
+    expect(
+      executedQueries.some((q) => q.sql.includes("SET po.isPaid = 1, po.amount = po.fullTotal")),
+    ).toBe(false);
+    expect(
+      executedQueries.some((q) => q.sql.includes("moneyPaid = CASE id")),
+    ).toBe(false);
   });
 });
