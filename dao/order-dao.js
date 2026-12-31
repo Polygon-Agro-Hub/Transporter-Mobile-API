@@ -1153,6 +1153,18 @@ function isSubscriptionOrder(order) {
   return (order.ordType || "").toString().trim().toLowerCase() === "subscription";
 }
 
+function computePaidOrderUpdatedAmount(
+  paidAmount,
+  currentDeliveryCharge,
+  newDeliveryCharge,
+) {
+  return (
+    (Number(paidAmount) || 0) -
+    (Number(currentDeliveryCharge) || 0) +
+    (Number(newDeliveryCharge) || 0)
+  );
+}
+
 exports.saveSignatureAndUpdateStatusDAO = async (
   processOrderIds,
   signaturePath,
@@ -1181,6 +1193,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
           SELECT
             po.id AS processOrderId,
             po.paymentMethod,
+            po.isPaid,
             po.orderId,
             po.amount AS paidAmount,
             po.creditPaid,
@@ -1313,6 +1326,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
               // ---------------- RETAIL: CASH ----------------
               const cashOrderUpdates = [];
               const cashDeliveryChargeUpdates = [];
+              const paidOrderAmountUpdates = [];
 
               for (const order of cashOrders) {
                 const orderValue =
@@ -1345,6 +1359,25 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                     orderId: order.orderId,
                     newDeliveryCharge,
                   });
+                }
+
+                if (Number(order.isPaid) === 1) {
+                  if (!freeDelivery) {
+                    const city = orderIdToCity[order.orderId];
+                    const cityCharge = city ? cityToCharge[city] : undefined;
+                    if (cityCharge !== undefined) {
+                      paidOrderAmountUpdates.push({
+                        processOrderId: order.processOrderId,
+                        orderId: order.orderId,
+                        amount: computePaidOrderUpdatedAmount(
+                          order.paidAmount,
+                          order.currentDeliveryCharge,
+                          cityCharge,
+                        ),
+                      });
+                    }
+                  }
+                  continue;
                 }
 
                 const amount = totalDue;
@@ -1384,6 +1417,18 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                 const numericNewCharge = Number(newCharge);
                 const hasDifference = numericNewCharge !== oldCharge;
 
+                if (Number(order.isPaid) === 1) {
+                  paidOrderAmountUpdates.push({
+                    processOrderId: order.processOrderId,
+                    orderId: order.orderId,
+                    amount: computePaidOrderUpdatedAmount(
+                      order.paidAmount,
+                      oldCharge,
+                      numericNewCharge,
+                    ),
+                  });
+                }
+
                 let delta = 0;
 
                 if (hasDifference) {
@@ -1416,8 +1461,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                 }),
               );
 
-              // ---------------- WHOLESALE: curDlvrCharge ONLY ----------------
-              // No isPaid / amount / moneyPaid / creditBalance changes.
+              // ---------------- WHOLESALE: curDlvrCharge (+ amount if isPaid=1) ----------------
               const wholesaleDeliveryChargeUpdates = [];
 
               for (const order of wholesaleOrders) {
@@ -1432,6 +1476,18 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                   cityCharge !== undefined
                     ? Number(cityCharge)
                     : Number(order.currentDeliveryCharge) || 0;
+
+                if (Number(order.isPaid) === 1 && cityCharge !== undefined) {
+                  paidOrderAmountUpdates.push({
+                    processOrderId: order.processOrderId,
+                    orderId: order.orderId,
+                    amount: computePaidOrderUpdatedAmount(
+                      order.paidAmount,
+                      order.currentDeliveryCharge,
+                      cityCharge,
+                    ),
+                  });
+                }
 
                 wholesaleDeliveryChargeUpdates.push({
                   processOrderId: order.processOrderId,
@@ -1629,17 +1685,20 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                         );
                       }),
                     );
-
-                    cashDeliveryChargeUpdates.forEach((item) => {
-                      updatePromises.push(
-                        makeDeliveryChargePromise("cash", item),
-                      );
-                    });
                   }
 
-                  // RETAIL CARD: payment fields
-                  if (cardOrders.length > 0) {
-                    const cardOrderIds = cardOrders.map(
+                  cashDeliveryChargeUpdates.forEach((item) => {
+                    updatePromises.push(
+                      makeDeliveryChargePromise("cash", item),
+                    );
+                  });
+
+                  // RETAIL CARD: payment fields (unpaid card orders only; paid orders use paidOrderAmountUpdates)
+                  const unpaidCardOrders = cardOrders.filter(
+                    (o) => Number(o.isPaid) !== 1,
+                  );
+                  if (unpaidCardOrders.length > 0) {
+                    const cardOrderIds = unpaidCardOrders.map(
                       (o) => o.processOrderId,
                     );
                     const updatePayableOrdersQuery = `
@@ -1657,6 +1716,46 @@ exports.saveSignatureAndUpdateStatusDAO = async (
                           (err, result) => {
                             if (err) reject(err);
                             else resolve({ type: "payable", result });
+                          },
+                        );
+                      }),
+                    );
+                  }
+
+                  // ALREADY PAID (isPaid = 1): update amount = (amount - deliveryCharge) + deliverycharge.charge
+                  if (paidOrderAmountUpdates.length > 0) {
+                    const paidOrderIds = paidOrderAmountUpdates.map(
+                      (u) => u.processOrderId,
+                    );
+                    const paidAmountCaseParts = paidOrderAmountUpdates
+                      .map(
+                        (u) =>
+                          `WHEN ${connection.escape(
+                            u.processOrderId,
+                          )} THEN ${connection.escape(u.amount)}`,
+                      )
+                      .join(" ");
+
+                    const updatePaidAmountQuery = `
+                      UPDATE collection_officer.processorders
+                      SET amount = CASE id ${paidAmountCaseParts} END
+                      WHERE id IN (?)
+                    `;
+
+                    updatePromises.push(
+                      new Promise((resolve, reject) => {
+                        connection.query(
+                          updatePaidAmountQuery,
+                          [paidOrderIds],
+                          (err, result) => {
+                            if (err) {
+                              console.error(
+                                "[paid amount update] FAILED:",
+                                err.message,
+                              );
+                              return reject(err);
+                            }
+                            resolve({ type: "paidAmount", result });
                           },
                         );
                       }),
@@ -1874,6 +1973,7 @@ exports.saveSignatureAndUpdateStatusDAO = async (
 
                               deliveryChargeCorrections:
                                 cardDeliveryChargeCorrections,
+                              paidAmountUpdateResults: paidOrderAmountUpdates,
                               creditBalanceUpdateResults,
                               deliveryChargeUpdateResults,
                               earnPriceUpdateResults,

@@ -138,6 +138,11 @@ function calculateOrderReturnSettlement(row, orderIdToCity, cityToCharge) {
   // NOT be corrected for this order.
   const todaysDeliveryCharge = freeDelivery ? 0 : resolvedTodaysDeliveryCharge;
 
+  const updatedPaidAmount =
+    isPaid && !freeDelivery && cityCharge !== undefined
+      ? (Number(row.amount) || 0) - oldDeliveryCharge + Number(cityCharge)
+      : null;
+
   if (paymentMethod === "cash") {
     const orderValue = (Number(row.fullTotal) || 0) - oldDeliveryCharge;
     const orderAmountWithTodaysDelivery = orderValue + todaysDeliveryCharge;
@@ -175,6 +180,7 @@ function calculateOrderReturnSettlement(row, orderIdToCity, cityToCharge) {
         handlingFee,
         creditPaid,
         creditBalanceDelta: delta,
+        updatedPaidAmount,
         returnCancelTransaction,
       },
     };
@@ -218,6 +224,7 @@ function calculateOrderReturnSettlement(row, orderIdToCity, cityToCharge) {
         handlingFee,
         creditPaid,
         creditBalanceDelta: delta,
+        updatedPaidAmount,
         returnCancelTransaction,
       },
     };
@@ -784,23 +791,74 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
                                               },
                                             ),
                                           );
-                                      } catch (dcErr) {
-                                        return connection.rollback(() => {
-                                          connection.release();
-                                          console.error(
-                                            "[submitReturn] Failed to update curDlvrCharge:",
-                                            dcErr,
-                                          );
-                                          reject(
-                                            new Error(
-                                              "Failed to update curDlvrCharge: " +
-                                              dcErr.message,
-                                            ),
-                                          );
-                                        });
-                                      }
+                                        } catch (dcErr) {
+                                          return connection.rollback(() => {
+                                            connection.release();
+                                            console.error(
+                                              "[submitReturn] Failed to update curDlvrCharge:",
+                                              dcErr,
+                                            );
+                                            reject(
+                                              new Error(
+                                                "Failed to update curDlvrCharge: " +
+                                                dcErr.message,
+                                              ),
+                                            );
+                                          });
+                                        }
 
-                                      // ── NEW: persist handling fee per returned processOrder ──
+                                        // ── Update processorders.amount for already-paid orders (isPaid = 1) ──
+                                        let paidAmountUpdateResults = [];
+                                        try {
+                                          const paidAmountRows =
+                                            creditBalanceBreakdown.filter(
+                                              (b) =>
+                                                b.updatedPaidAmount !== null &&
+                                                b.updatedPaidAmount !==
+                                                  undefined,
+                                            );
+
+                                          paidAmountUpdateResults =
+                                            await Promise.all(
+                                              paidAmountRows.map(async (b) => {
+                                                const result = await queryAsync(
+                                                  connection,
+                                                  `UPDATE collection_officer.processorders SET amount = ? WHERE id = ?`,
+                                                  [
+                                                    b.updatedPaidAmount,
+                                                    b.processOrderId,
+                                                  ],
+                                                );
+                                                return {
+                                                  processOrderId:
+                                                    b.processOrderId,
+                                                  orderId: b.orderId,
+                                                  newAmount:
+                                                    b.updatedPaidAmount,
+                                                  affectedRows:
+                                                    result.affectedRows,
+                                                  changedRows:
+                                                    result.changedRows,
+                                                };
+                                              }),
+                                            );
+                                        } catch (amtErr) {
+                                          return connection.rollback(() => {
+                                            connection.release();
+                                            console.error(
+                                              "[submitReturn] Failed to update amount:",
+                                              amtErr,
+                                            );
+                                            reject(
+                                              new Error(
+                                                "Failed to update amount: " +
+                                                amtErr.message,
+                                              ),
+                                            );
+                                          });
+                                        }
+
+                                        // ── NEW: persist handling fee per returned processOrder ──
                                       // orderhandlingfee.orderId references collection_officer.processorders.id
                                       let handlingFeeInsertResults = [];
                                       try {
@@ -1036,6 +1094,7 @@ exports.submitReturn = async ({ orderIds, returnReasonId, note, userId }) => {
                                           subscriptionUpdateResults,
                                           creditBalanceBreakdown,
                                           deliveryChargeUpdateResults,
+                                          paidAmountUpdateResults,
                                           handlingFeeInsertResults,
                                           returnCancelTransactionResults,
                                         });
